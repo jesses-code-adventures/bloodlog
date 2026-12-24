@@ -1,0 +1,137 @@
+namespace bloodlog
+
+fn key(field: std.json.Field) -> str fails { std.json.Bad, std.Malformed } {
+    let raw = std.text.from_utf8_slice(field.key_raw)?
+    std.json.decode<str>("\"$raw\"")?
+}
+
+fn compact(c: std.json.Cursor, depth: u64) -> str fails { std.json.Bad, std.Malformed, Error } {
+    if depth > 64 { fail Error { reason: "JSON nesting exceeds 64" } }
+    match c.kind()? {
+        .Object => {
+            let parts: Vec<str> = []
+            let iter = c
+            while iter.next_field()? is .Some(f) { parts.push("${std.json.encode(key(f)?)}:${compact(f.value, depth + 1)?}") }
+            "{${std.text.join(parts, ",")}}"
+        },
+        .Array => {
+            let parts: Vec<str> = []
+            let iter = c
+            while iter.next_elem()? is .Some(v) { parts.push(compact(v, depth + 1)?) }
+            "[${std.text.join(parts, ",")}]"
+        },
+        .Str => std.json.encode(c.as_str()?),
+        _ => std.text.from_utf8_slice(c.raw()?)?,
+    }
+}
+
+fn attributes(c: std.json.Cursor, prefix: str, mut out: Vec<Attr>, depth: u64)
+    fails { std.json.Bad, std.Malformed, Error } {
+    if depth > 64 { fail Error { reason: "JSON nesting exceeds 64" } }
+    if c.kind()? == .Object {
+        let iter = c
+        let found = false
+        while iter.next_field()? is .Some(f) {
+            found = true
+            attributes(f.value, "$prefix.${key(f)?}", mut out, depth + 1)?
+        }
+        if !found { out.push(Attr { key: prefix.clone(), value: "{}" }) }
+    } else {
+        let text = if c.kind()? == .Str { value(c.as_str()?) } else { compact(c, depth + 1)? }
+        out.push(Attr { key: prefix.clone(), value: text })
+    }
+}
+
+fn string_field(root: std.json.Cursor, name: str) -> Option<str> fails { std.json.Bad } {
+    if root.opt_field(name)? is .Some(c) {
+        if c.kind()? == .Str { return .Some(c.as_str()?) }
+    }
+    .None
+}
+
+fn record_json(line: str, now: str) -> Record fails { std.json.Bad, std.Malformed, Error } {
+    let check = std.json.Cursor.new(line)
+    check.skip_value()?
+    if !check.at_end() { fail Error { reason: "trailing JSON input" } }
+    let root = std.json.Cursor.new(line)
+    if root.kind()? != .Object { fail Error { reason: "not a JSON object" } }
+    let primary_time = string_field(root, "time")?
+    let native_time = string_field(root, "ts")?
+    let time_field = (primary_time ?? (native_time ?? now.clone())).clone()
+    let level_field = string_field(root, "level")?
+    let primary = string_field(root, "msg")?
+    let secondary = string_field(root, "message")?
+    let supplied = time_field.clone()
+    let valid: Option<std.time.Timestamp> = try std.time.parse_rfc3339(supplied)
+    let record = Record { time: if valid.is_some() { supplied } else { now.clone() },
+        level: level(level_field ?? "INFO"), message: (primary ?? (secondary ?? "")).clone() }
+    let iter = root
+    while iter.next_field()? is .Some(f) {
+        let name = key(f)?
+        if name == "time" && primary_time.is_some() { continue }
+        if name == "ts" && primary_time.is_none() && native_time.is_some() { continue }
+        if name == "level" && level_field.is_some() { continue }
+        if name == "msg" && primary.is_some() { continue }
+        if name == "message" && primary.is_none() && secondary.is_some() { continue }
+        attributes(f.value, name, mut record.attrs, 0)?
+    }
+    record
+}
+
+fn record_text(line: str, now: str) -> Record fails { Error, std.json.Bad } {
+    let fields = Map.new<str, str>()
+    let i = 0u64
+    while i < line.len() {
+        while i < line.len() && (line.byte(i) == ' ' || line.byte(i) == '\t') { i += 1 }
+        if i == line.len() { break }
+        let start = i
+        while i < line.len() && line.byte(i) != '=' {
+            if line.byte(i) == ' ' || line.byte(i) == '\t' { fail Error { reason: "not logfmt" } }
+            i += 1
+        }
+        if i == start || i == line.len() { fail Error { reason: "not logfmt" } }
+        let name = line[start..i].clone()
+        i += 1
+        let begin = i
+        let text = ""
+        if i < line.len() && line.byte(i) == '"' {
+            i += 1
+            let closed = false
+            while i < line.len() {
+                if line.byte(i) == '\\' { i += 2; continue }
+                if line.byte(i) == '"' { i += 1; closed = true; break }
+                i += 1
+            }
+            if !closed || i > line.len() { fail Error { reason: "unclosed logfmt string" } }
+            text = std.json.decode<str>(line[begin..i])?
+            if i < line.len() && line.byte(i) != ' ' && line.byte(i) != '\t' { fail Error { reason: "missing logfmt separator" } }
+        } else {
+            while i < line.len() && line.byte(i) != ' ' && line.byte(i) != '\t' { i += 1 }
+            text = line[begin..i].clone()
+        }
+        fields.insert(name, text)
+    }
+    if fields.is_empty() { fail Error { reason: "not logfmt" } }
+    let supplied = fields.get("time") ?? now.clone()
+    let valid: Option<std.time.Timestamp> = try std.time.parse_rfc3339(supplied)
+    let record = Record { time: if valid.is_some() { supplied } else { now.clone() },
+        level: level(fields.get("level") ?? "INFO"), message: fields.get("msg") ?? (fields.get("message") ?? "") }
+    for name in fields.keys_view() {
+        if name == "time" || name == "level" || name == "msg" || (name == "message" && !fields.contains("msg")) { continue }
+        record.attrs.push(Attr { key: name.clone(), value: value(fields.get(name) ?? "") })
+    }
+    record
+}
+
+pub fn parse(line: str, now: str) -> Option<Record> {
+    let json: Option<Record> = try record_json(line, now)
+    if json.is_some() { return json }
+    let text: Option<Record> = try record_text(line, now)
+    text
+}
+
+/// Recognized records are formatted; build output and malformed input pass through.
+pub fn format_line(line: str, now: str, color: bool) -> str {
+    if parse(line, now) is .Some(record) { Formatter { color }.format(record) }
+    else { line.clone() }
+}

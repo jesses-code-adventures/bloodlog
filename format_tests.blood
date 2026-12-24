@@ -1,0 +1,66 @@
+namespace bloodlog
+
+const NOW: str = "2024-01-02T15:04:05.123Z"
+
+test "JSON records match colorlog time level message and scalar fields" {
+    let line = r#"{"time":"2024-01-02T15:04:05.123Z","level":"WARN","msg":"hello world","status":503,"ok":true}"#
+    assert format_line(line, NOW, false) == "Jan 02 15:04:05.123 |WARN| hello world status=503 ok=true"
+    assert format_line(r#"{"message":"fallback","level":"ERROR"}"#, NOW, false).contains("|ERRO| fallback")
+}
+
+test "timestamp offset fractions native ts and invalid time fallback" {
+    assert format_line(r#"{"time":"2024-01-02T15:04:05.1+11:00","msg":"x"}"#, NOW, false).starts_with("Jan 02 15:04:05.100")
+    assert format_line(r#"{"ts":"2024-01-02T15:04:05Z","level":"debug","msg":"x"}"#, NOW, false) == "Jan 02 15:04:05.000 |DEBU| x"
+    assert format_line(r#"{"time":"invalid","msg":"x"}"#, NOW, false).starts_with("Jan 02 15:04:05.123")
+}
+
+test "JSON preserves exact integers nested fields arrays null and message precedence" {
+    let line = r#"{"msg":"first","message":"second","n":9007199254740993,"req":{"method":"POST"},"tags":["a", "b"],"nil":null}"#
+    assert format_line(line, NOW, false) == "Jan 02 15:04:05.123 |INFO| first message=second n=9007199254740993 req.method=POST tags=[\"a\",\"b\"] nil=null"
+}
+
+test "slog text handles quotes escaped quotes and unquoted fields" {
+    let line = r#"time=2024-01-02T15:04:05.123Z level=ERROR msg="hello \"quoted\" world" method=GET path=/v1/users"#
+    assert format_line(line, NOW, false) == "Jan 02 15:04:05.123 |ERRO| hello \"quoted\" world method=GET path=/v1/users"
+}
+
+test "plain malformed and nonobject input pass through" {
+    for line in ["building...", "", "{broken", "[1,2]", "null", "{\"msg\":\"x\"} garbage", "msg=\"unclosed"] {
+        assert format_line(line, NOW, false) == line
+    }
+}
+
+test "ANSI colors are optional and control characters cannot create log lines" {
+    let line = r#"{"msg":"hello\nworld\u001b[31m","err":"dial tcp: refused"}"#
+    let plain = format_line(line, NOW, false)
+    assert !plain.contains("\n") && !plain.contains("\u{1b}")
+    assert plain.contains("err=\"dial tcp: refused\"")
+    assert format_line(r#"{"level":"INFO","msg":"hello"}"#, NOW, true).contains("\u{1b}[38;2;42;161;152mINFO")
+}
+
+test "formatter persistent attrs nested groups and level filtering" {
+    let f = Formatter { color: false }.with_attrs([Attr { key: "app", value: "demo" }]).with_group("db").with_group("query")
+    assert !f.enabled(.Debug) && f.enabled(.Warn)
+    assert f.format(Record { time: NOW, message: "done", attrs: [Attr { key: "rows", value: "2" }] }) == "Jan 02 15:04:05.123 |INFO| done app=demo db.query.rows=2"
+}
+
+test "stream preserves mixed input blanks final lines and handles broken pipes" {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Fixed } {
+        std.sys.Stdio.Capture.feed_text("building...\n\n{\"time\":\"2024-01-02T15:04:05.123Z\",\"msg\":\"ready\"}")
+        stream(false)?
+        assert std.sys.Stdio.Capture.stdout_text()? == "building...\n\nJan 02 15:04:05.123 |INFO| ready\n"
+    }
+    provide { std.sys.Stdio.BrokenPipe, std.sys.Clock.Fixed } {
+        // BrokenPipe's stdin is empty; direct output helper also remains total.
+        assert !std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str("line"))?
+    }
+}
+
+test "direct pretty std Log layer formats fields and respects default minimum" {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Fixed, Pretty(Formatter { color: false }) } {
+        std.Log.debug("hidden")
+        std.Log.info("ready", [.Str("addr", ":8080"), .Int("status", 200)])
+        let output = std.sys.Stdio.Capture.stderr_text()?
+        assert !output.contains("hidden") && output.contains("|INFO| ready addr=:8080 status=200")
+    }
+}

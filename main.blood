@@ -1,0 +1,64 @@
+namespace bloodlog
+
+pub const MAX_LINE: u64 = 1024 * 1024
+
+fn emit(line: std.bytes.Bytes, color: bool) -> bool needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let decoded: Option<str> = try line.to_str()
+    if decoded is .Some(text) {
+        let input = if text.ends_with("\r") { text[0..text.len() - 1].clone() } else { text.clone() }
+        let now = std.time.format_rfc3339(std.sys.Clock.wall())
+        let rendered = if parse(input, now) is .Some(record) { Formatter { color }.format(record) } else { text.clone() }
+        return std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str("$rendered\n"))?
+    }
+    let output = std.bytes.Bytes.new()
+    output.push_bytes(line)
+    output.push_byte('\n')
+    std.sys.Stdio.write_out_or_broken_pipe(output)?
+}
+
+/// Reads and writes incrementally: a newline is flushed without waiting for EOF.
+pub fn stream(color: bool) needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, Error } {
+    let line = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut chunk)? > 0 {
+        for byte in chunk.view_of() {
+            if byte == '\n' {
+                if !emit(line, color)? { return }
+                line.clear()
+            } else {
+                if line.len() >= MAX_LINE { fail Error { reason: "input line exceeds 1 MiB" } }
+                line.push_byte(byte)
+            }
+        }
+        chunk.clear()
+    }
+    if !line.is_empty() { let _ = emit(line, color)? }
+}
+
+pub fn main() fails { std.sys.IoError, Error } {
+    provide { std.sys.Host } {
+        std.sys.Process.ignore_sigpipe()
+        let mode = "auto"
+        let args = std.os.args()
+        let i = 0u64
+        while i < args.len() {
+            let arg = args[i]
+            if arg == "--help" || arg == "-h" {
+                std.sys.Stdio.write_out(std.bytes.of_str("bloodlog 0.1.0\nUsage: bloodlog [--color auto|always|never] [--no-color]\nReads JSON or slog/logfmt from stdin; ordinary lines pass through.\n"))?
+                return
+            }
+            if arg == "--version" { std.sys.Stdio.write_out(std.bytes.of_str("bloodlog 0.1.0\n"))?; return }
+            if arg == "--no-color" { mode = "never" }
+            else if arg.starts_with("--color=") { mode = arg[8..arg.len()].clone() }
+            else if arg == "--color" && i + 1 < args.len() { i += 1; mode = args[i].clone() }
+            else { fail Error { reason: "unknown option: $arg" } }
+            i += 1
+        }
+        if mode != "auto" && mode != "always" && mode != "never" { fail Error { reason: "color must be auto, always or never" } }
+        let color = if mode == "always" { true } else if mode == "never" { false }
+            else if !(std.sys.Env.var("NO_COLOR") ?? "").is_empty() { false }
+            else if !(std.sys.Env.var("FORCE_COLOR") ?? "").is_empty() { true }
+            else { std.sys.Stdio.is_tty(1) }
+        stream(color)?
+    }
+}

@@ -1,0 +1,20 @@
+namespace bloodlog
+
+/// Blood's equivalent of colorlog's slog handler, for direct pretty logging.
+pub layer Pretty(config: Formatter): std.Log needs { std.sys.Stdio, std.sys.Clock } {
+    fn enabled(l: std.log.Level, _target: str) -> bool { config.enabled(level(l.as_str())) }
+    fn emit(l: std.log.Level, target: str, _ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
+        let record = Record { time: std.time.format_rfc3339(std.sys.Clock.wall()), level: level(l.as_str()), message: msg.clone() }
+        if !target.is_empty() { record.attrs.push(Attr { key: "target", value: value(target) }) }
+        for field in fields {
+            let text = match field {
+                .Str(_, v) => { let owned = v.to_owned(); value(owned) }, .Int(_, v) => std.text.show(v), .Uint(_, v) => std.text.show(v),
+                .Float(_, v) => std.text.show(v), .Bool(_, v) => std.text.show(v),
+            }
+            record.attrs.push(Attr { key: field.key().to_owned(), value: text })
+        }
+        std.sys.Stdio.eprintln(config.format(record))
+    }
+    fn begin_span(_l: std.log.Level, _target: str, _parent: Option<std.log.SpanContext>, _name: str, _fields: [std.log.Field]) -> Option<std.log.SpanOpen> { .None }
+    fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) { let _ = std.log.SpanOpen.into_parts(move open) }
+}
