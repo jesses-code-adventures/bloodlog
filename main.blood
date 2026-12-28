@@ -35,30 +35,40 @@ pub fn stream(color: bool) needs { std.sys.Stdio, std.sys.Clock } fails { std.sy
     if !line.is_empty() { let _ = emit(line, color)? }
 }
 
-pub fn main() fails { std.sys.IoError, Error } {
+pub fn main() -> u8 fails { std.sys.IoError } {
     provide { std.sys.Host } {
-        std.sys.Process.ignore_sigpipe()
-        let mode = "auto"
-        let args = std.os.args()
-        let i = 0u64
-        while i < args.len() {
-            let arg = args[i]
-            if arg == "--help" || arg == "-h" {
-                std.sys.Stdio.write_out(std.bytes.of_str("bloodlog 0.1.0\nUsage: bloodlog [--color auto|always|never] [--no-color]\nReads JSON or slog/logfmt from stdin; ordinary lines pass through.\n"))?
-                return
-            }
-            if arg == "--version" { std.sys.Stdio.write_out(std.bytes.of_str("bloodlog 0.1.0\n"))?; return }
-            if arg == "--no-color" { mode = "never" }
-            else if arg.starts_with("--color=") { mode = arg[8..arg.len()].clone() }
-            else if arg == "--color" && i + 1 < args.len() { i += 1; mode = args[i].clone() }
-            else { fail Error { reason: "unknown option: $arg" } }
-            i += 1
+        try { run()?; 0u8 } catch {
+            Error { reason } => {
+                std.sys.Stdio.eprintln("bloodlog: $reason")
+                1u8
+            },
+            e => fail e,
         }
-        if mode != "auto" && mode != "always" && mode != "never" { fail Error { reason: "color must be auto, always or never" } }
-        let color = if mode == "always" { true } else if mode == "never" { false }
-            else if !(std.sys.Env.var("NO_COLOR") ?? "").is_empty() { false }
-            else if !(std.sys.Env.var("FORCE_COLOR") ?? "").is_empty() { true }
-            else { std.sys.Stdio.is_tty(1) }
-        stream(color)?
     }
+}
+
+priv fn run() needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, Error } {
+    std.sys.Process.ignore_sigpipe()
+    let mode = "auto"
+    let args = std.os.args()
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--help" || arg == "-h" {
+            std.sys.Stdio.write_out(std.bytes.of_str("bloodlog 0.1.0\nUsage: bloodlog [--color auto|always|never] [--no-color]\nReads JSON or slog/logfmt from stdin; ordinary lines pass through.\n"))?
+            return
+        }
+        if arg == "--version" { std.sys.Stdio.write_out(std.bytes.of_str("bloodlog 0.1.0\n"))?; return }
+        if arg == "--no-color" { mode = "never" }
+        else if arg.starts_with("--color=") { mode = arg[8..arg.len()].clone() }
+        else if arg == "--color" && i + 1 < args.len() { i += 1; mode = args[i].clone() }
+        else { fail Error { reason: "unknown option: $arg" } }
+        i += 1
+    }
+    if mode != "auto" && mode != "always" && mode != "never" { fail Error { reason: "color must be auto, always or never" } }
+    let color = if mode == "always" { true } else if mode == "never" { false }
+        else if !(std.sys.Env.var("NO_COLOR") ?? "").is_empty() { false }
+        else if !(std.sys.Env.var("FORCE_COLOR") ?? "").is_empty() { true }
+        else { std.sys.Stdio.is_tty(1) }
+    stream(color)?
 }

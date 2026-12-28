@@ -47,8 +47,10 @@ fn timestamp(text: str) -> str {
     let millis = ""
     if text.byte(19) == '.' {
         let i = 20u64
-        while i < text.len() && text.byte(i) >= '0' && text.byte(i) <= '9' && millis.len() < 3 {
-            std.text.push_byte(mut millis, text.byte(i)); i += 1
+        while i < text.len() && millis.len() < 3 {
+            let byte = text.byte(i)
+            if byte < '0' || byte > '9' { break }
+            std.text.push_byte(mut millis, byte); i += 1
         }
     }
     while millis.len() < 3 { millis.push("0") }
