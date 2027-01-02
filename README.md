@@ -13,7 +13,7 @@ Jan 02 15:04:05.125 |ERRO| connection failed err="dial tcp: refused"
 
 ## Build and use
 
-Requires Blood 0.0.25 and its native build prerequisites. The CLI has no external
+Requires Blood 0.0.30 and its native build prerequisites. The CLI has no external
 package dependencies and its own workspace.
 
 ```sh
